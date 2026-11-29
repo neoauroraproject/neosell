@@ -60,6 +60,8 @@ type Server struct {
 	// CertPin (hex sha256 of the certificate) and CertSPKI (base64 sha256 of
 	// the public key) let agents trust a self-signed panel certificate.
 	CertPin, CertSPKI string
+	// Certs is the Let's Encrypt manager when tls=acme (nil otherwise).
+	Certs CertManager
 
 	subLim *limiter
 

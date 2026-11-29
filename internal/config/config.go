@@ -29,6 +29,8 @@ type Config struct {
 	Domain string `json:"domain,omitempty"`
 	// ACMEEmail receives Let's Encrypt expiry notices (optional).
 	ACMEEmail string `json:"acme_email,omitempty"`
+	// ACMEDirectory overrides the CA (e.g. Let's Encrypt staging); empty = Let's Encrypt.
+	ACMEDirectory string `json:"acme_directory,omitempty"`
 	// UpdateRepo is the GitHub "owner/name" whose releases provide updates.
 	UpdateRepo string `json:"update_repo,omitempty"`
 	CertFile   string `json:"cert_file,omitempty"`

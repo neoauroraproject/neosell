@@ -597,6 +597,22 @@ route(/^\/admin\/audit$/, async (main) => {
 });
 
 // ---------- system & update ----------
+// certCard: Let's Encrypt state. Whatever holds port 80 is paused only during validation.
+function certCard(s) {
+  const c = s.cert;
+  const days = c.issued ? Math.max(0, Math.round((Date.parse(c.not_after) - Date.now()) / 86400000)) : 0;
+  const st = s.cert_busy ? ['pending', 'در حال دریافت…'] : c.issued ? ['active', `معتبر · ${n(days)} روز`] : ['error', 'هنوز صادر نشده'];
+  const when = (t) => (t && !t.startsWith('0001') ? datetime(Date.parse(t) / 1000) : '—');
+  return `<section class="card"><div class="card-head"><div class="row"><span class="icon-chip coral">${icon('globe', 20)}</span><div><h2>گواهی SSL</h2>${status(st[0]).replace(/>[^<]*<\/span>$/, `>${st[1]}</span>`)}</div></div></div>
+    <dl class="kv" style="margin-top:6px">
+      <dt>دامنه</dt><dd class="ltr">${esc(c.domain)}</dd>
+      <dt>اعتبار تا</dt><dd>${c.issued ? date(Date.parse(c.not_after) / 1000) : '—'}</dd>
+      <dt>آخرین تلاش</dt><dd>${when(c.last_try)}</dd>
+      ${c.paused?.length ? `<dt>سرویس موقتاً متوقف‌شده</dt><dd class="ltr small">${c.paused.map(esc).join(', ')}</dd>` : ''}</dl>
+    ${c.last_error ? `<div class="banner bad small ltr" style="margin-top:12px;text-align:left">${esc(c.last_error)}</div>` : ''}
+    <p class="small muted" style="margin:12px 0">تمدید خودکار است. اگر سرویسی مثل nginx روی پورت ۸۰ باشد، فقط چند ثانیه متوقف و بلافاصله دوباره روشن می‌شود.</p>
+    ${s.can_update ? `<button class="btn white small" id="cert-go" ${s.cert_busy ? 'disabled' : ''}>${icon('check', 15)}${c.issued ? 'تمدید همین حالا' : 'دریافت گواهی'}</button>` : ''}</section>`;
+}
 route(/^\/admin\/system$/, async (main) => {
   const draw = async (fresh) => {
     const s = await get(`/api/admin/system${fresh ? '?check=1' : ''}`);
@@ -622,10 +638,24 @@ route(/^\/admin\/system$/, async (main) => {
             <dt>پورت</dt><dd class="ltr">${esc((s.listen || '').replace(/^:/, ''))}</dd>
             <dt>دامنه</dt><dd class="ltr">${esc(s.domain || '—')}</dd>
             <dt>SSL</dt><dd>${esc(tlsFa[s.tls] || s.tls)}</dd></dl></section>
+          ${s.cert ? certCard(s) : ''}
           <section class="card flat dotted" style="background-color:var(--glass)"><h2 style="font-size:1.1rem;font-weight:500">تغییر پورت یا دامنه</h2>
             <p class="small ink2" style="margin:6px 0 10px">روی سرور این دستور را بزنید و از منو «Change panel port» یا «Set domain & SSL» را انتخاب کنید:</p>${copyField('neosell')}</section>
         </aside></div>`;
     $('#recheck', main).onclick = (e) => busy(e.target, () => draw(true));
+    $('#cert-go', main)?.addEventListener('click', (e) => busy(e.target, async () => {
+      await post('/api/admin/system/cert');
+      toast('درخواست گواهی شروع شد؛ چند ثانیه صبر کنید');
+      for (let i = 0; i < 45; i++) {
+        await new Promise((res) => setTimeout(res, 2000));
+        const t = await get('/api/admin/system');
+        if (!t.cert_busy) {
+          if (t.cert?.last_error) toast('گواهی صادر نشد: ' + t.cert.last_error, true); else toast('گواهی SSL صادر شد');
+          return draw(false);
+        }
+      }
+      draw(false);
+    }));
     $('#go', main)?.addEventListener('click', async (e) => {
       if (!(await confirmBox(`پنل به ${esc(s.latest)} به‌روزرسانی و چند ثانیه دوباره راه‌اندازی شود؟`, 'به‌روزرسانی'))) return;
       busy(e.target, async () => {

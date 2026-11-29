@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"neosell/internal/app"
 	"neosell/internal/config"
 	"neosell/internal/updater"
 	"neosell/internal/version"
@@ -61,14 +62,15 @@ func menu(args []string) error {
 			{"1", map[bool]string{true: "Reinstall / reconfigure panel", false: "Install panel"}[installed], func() error { return install([]string{"-config", *cfgPath}) }},
 			{"2", "Update to the latest version", func() error { return update(nil) }},
 			{"3", "Set domain & SSL (Let's Encrypt)", func() error { return setDomain(*cfgPath) }},
-			{"4", "Change panel port", func() error { return setPort(*cfgPath) }},
-			{"5", "Show panel address", func() error { fmt.Println("\n  " + cfg.PublicURL); return nil }},
-			{"6", "Reset an admin password", func() error { return resetPasswordPrompt(*cfgPath) }},
-			{"7", "Restart panel", func() error { return systemctl("restart", "neosell") }},
-			{"8", "Live logs (Ctrl+C to return)", func() error { return logs(agent && !installed) }},
-			{"9", "Backup database", func() error { return backupPrompt(*cfgPath) }},
-			{"10", "License status", func() error { return licenseCmd([]string{"-config", *cfgPath, "recheck"}) }},
-			{"11", "Uninstall", func() error { return uninstall(*cfgPath) }},
+			{"4", "Issue / renew SSL certificate now", func() error { return menuIssueCert(*cfgPath) }},
+			{"5", "Change panel port", func() error { return setPort(*cfgPath) }},
+			{"6", "Show panel address", func() error { fmt.Println("\n  " + cfg.PublicURL); return nil }},
+			{"7", "Reset an admin password", func() error { return resetPasswordPrompt(*cfgPath) }},
+			{"8", "Restart panel", func() error { return systemctl("restart", "neosell") }},
+			{"9", "Live logs (Ctrl+C to return)", func() error { return logs(agent && !installed) }},
+			{"10", "Backup database", func() error { return backupPrompt(*cfgPath) }},
+			{"11", "License status", func() error { return licenseCmd([]string{"-config", *cfgPath, "recheck"}) }},
+			{"12", "Uninstall", func() error { return uninstall(*cfgPath) }},
 			{"0", "Exit", nil},
 		}
 		for _, it := range items {
@@ -156,7 +158,6 @@ func setDomain(cfgPath string) error {
 	if d == "" {
 		cfg.Domain, cfg.TLS = "", "self"
 	} else {
-		checkDomain(d, ip)
 		cfg.Domain, cfg.TLS = d, "acme"
 		cfg.ACMEEmail = ask("Email for SSL notices (optional)", cfg.ACMEEmail)
 		if confirm("Serve the panel on port 443 (address without a port)?", false) {
@@ -171,12 +172,49 @@ func setDomain(cfgPath string) error {
 		return err
 	}
 	okf("saved")
+	if cfg.TLS == "acme" {
+		tryIssue(cfg, true)
+	}
 	restartPanelIfInstalled()
 	fmt.Println("  Open: " + cBold + cfg.PublicURL + cReset)
-	if cfg.TLS == "acme" {
-		fmt.Println("  " + cDim + "The certificate is issued on the first visit. Port 80 must be reachable." + cReset)
-	}
 	return nil
+}
+
+// tryIssue gets the certificate before the panel (re)starts. A failure is not
+// fatal: the panel serves a temporary certificate and keeps retrying.
+func tryIssue(cfg config.Config, interactive bool) bool {
+	if !checkDomain(cfg.Domain, publicIP()) && !(interactive && confirm("Request the certificate anyway?", false)) {
+		warnf("certificate postponed; the panel retries automatically, or run: neosell cert issue")
+		return false
+	}
+	if err := issueCert(cfg, false); err != nil {
+		warnf("%v", err)
+		warnf("the panel uses a temporary certificate and retries automatically (or run: neosell cert issue)")
+		return false
+	}
+	return true
+}
+
+func menuIssueCert(cfgPath string) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	if cfg.Domain == "" || cfg.TLS != "acme" {
+		return errors.New("no domain set yet — choose 3 (Set domain & SSL) first")
+	}
+	if err := requireRootLinux(); err != nil {
+		return err
+	}
+	force := false
+	if ok, exp := app.CertManager(cfg).Valid(); ok {
+		okf("current certificate is valid until %s", exp.Format("2006-01-02"))
+		if !confirm("Renew it now anyway?", false) {
+			return nil
+		}
+		force = true
+	}
+	return issueCert(cfg, force)
 }
 
 func resetPasswordPrompt(cfgPath string) error {

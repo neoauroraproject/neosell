@@ -17,13 +17,12 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/crypto/acme/autocert"
-
 	"neosell/internal/agentgw"
 	"neosell/internal/audit"
 	"neosell/internal/auth"
 	"neosell/internal/bot"
 	"neosell/internal/catalog"
+	"neosell/internal/certs"
 	"neosell/internal/config"
 	"neosell/internal/db"
 	"neosell/internal/httpapi"
@@ -107,6 +106,11 @@ func (a *App) publicURL() string {
 
 func (a *App) Close() error { return a.DB.Close() }
 
+// CertManager returns the Let's Encrypt manager for cfg (also used by the CLI).
+func CertManager(cfg config.Config) *certs.Manager {
+	return &certs.Manager{Domain: cfg.Domain, Email: cfg.ACMEEmail, DirectoryURL: cfg.ACMEDirectory, Dir: filepath.Join(cfg.DataDir, "certs")}
+}
+
 // onPayment notifies the customer and resumes pay-as-you-go services.
 func (a *App) onPayment(ctx context.Context, p *payments.Payment, approved bool) {
 	if approved {
@@ -154,24 +158,19 @@ func (a *App) Serve(ctx context.Context) error {
 		if a.Cfg.Domain == "" {
 			return errors.New("tls=acme needs a domain (run: neosell menu → domain & SSL)")
 		}
-		m := &autocert.Manager{
-			Prompt:     autocert.AcceptTOS,
-			HostPolicy: autocert.HostWhitelist(a.Cfg.Domain),
-			Cache:      autocert.DirCache(filepath.Join(a.Cfg.DataDir, "acme")),
-			Email:      a.Cfg.ACMEEmail,
+		// Until Let's Encrypt has issued the certificate the panel answers with
+		// the self-signed one. Port 80 is used only for a few seconds per
+		// issuance; a service holding it (nginx …) is paused and started again.
+		fallback, err := selfSigned(a.Cfg.DataDir)
+		if err != nil {
+			return err
 		}
-		hs.TLSConfig = m.TLSConfig()
-		hs.TLSConfig.MinVersion = tls.VersionTLS12
-		// Port 80 answers Let's Encrypt HTTP-01 challenges and redirects to the panel.
-		go func() {
-			redirect := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, a.publicURL()+r.URL.RequestURI(), http.StatusMovedPermanently)
-			})
-			h80 := &http.Server{Addr: ":80", Handler: m.HTTPHandler(redirect), ReadHeaderTimeout: 10 * time.Second}
-			if err := h80.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				slog.Warn("port 80 unavailable; Let's Encrypt falls back to TLS-ALPN (works only when the panel listens on 443)", "err", err)
-			}
-		}()
+		m := CertManager(a.Cfg)
+		m.Fallback = &fallback
+		m.Log = func(format string, args ...any) { slog.Info(fmt.Sprintf(format, args...)) }
+		hs.TLSConfig = &tls.Config{GetCertificate: m.GetCertificate, MinVersion: tls.VersionTLS12}
+		srv.Certs = m
+		go m.Loop(ctx)
 	default:
 		cert, err := selfSigned(a.Cfg.DataDir)
 		if err != nil {

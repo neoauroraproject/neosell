@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"neosell/internal/audit"
+	"neosell/internal/certs"
 	"neosell/internal/rbac"
 	"neosell/internal/updater"
 	"neosell/internal/version"
@@ -34,6 +35,36 @@ var upd updateCache
 func (s *Server) registerSystem(mux *http.ServeMux) {
 	mux.Handle("GET /api/admin/system", s.admin(rbac.SettingsManage, s.handleSystemInfo))
 	mux.Handle("POST /api/admin/system/update", s.owner(s.handleSystemUpdate))
+	mux.Handle("POST /api/admin/system/cert", s.owner(s.handleCertIssue))
+}
+
+// CertManager is the part of certs.Manager the API uses.
+type CertManager interface {
+	Status() certs.Status
+	Obtain(ctx context.Context) error
+}
+
+var certBusy sync.Mutex
+
+// POST /api/admin/system/cert — owner only. Issues/renews the certificate in
+// the background (pausing whatever holds port 80 for a few seconds).
+func (s *Server) handleCertIssue(w http.ResponseWriter, r *http.Request) {
+	if s.Certs == nil {
+		writeErr(w, 400, "SSL خودکار فعال نیست؛ اول از منوی neosell دامنه را تنظیم کنید")
+		return
+	}
+	if !certBusy.TryLock() {
+		writeErr(w, 409, "درخواست گواهی در حال انجام است")
+		return
+	}
+	s.Audit.Write(r.Context(), audit.Entry{ActorID: currentUser(r).ID, Action: "system.cert", TargetType: "domain", TargetID: s.Cfg.Domain, IP: clientIP(r)})
+	go func() {
+		defer certBusy.Unlock()
+		if err := s.Certs.Obtain(context.Background()); err != nil {
+			slog.Warn("certificate request failed", "domain", s.Cfg.Domain, "err", err)
+		}
+	}()
+	writeJSON(w, 202, map[string]any{"started": true})
 }
 
 func (s *Server) updater() *updater.Client {
@@ -75,6 +106,13 @@ func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	if errMsg != "" {
 		out["error"] = errMsg
+	}
+	if s.Certs != nil {
+		out["cert"] = s.Certs.Status()
+		out["cert_busy"] = !certBusy.TryLock()
+		if !out["cert_busy"].(bool) {
+			certBusy.Unlock()
+		}
 	}
 	writeJSON(w, 200, out)
 }

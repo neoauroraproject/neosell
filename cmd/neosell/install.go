@@ -234,10 +234,6 @@ func install(args []string) error {
 		if *domain == "" {
 			return errors.New("-tls acme needs -domain")
 		}
-		checkDomain(*domain, ip)
-		if !portFree(80) && existed != nil {
-			warnf("port 80 is busy; Let's Encrypt needs it free (or run the panel on port 443).")
-		}
 		if *email == "" && interactive {
 			*email = ask("Email for SSL expiry notices (optional)", cfg.ACMEEmail)
 		}
@@ -269,6 +265,13 @@ func install(args []string) error {
 		cfg.OutboundProxy = *proxy
 	}
 	cfg.PublicURL = panelURL(cfg, ip)
+	certOK := false
+	if cfg.TLS == "acme" {
+		// Before the panel starts: port 80 is borrowed for a few seconds and
+		// whatever service holds it (nginx, apache …) is started again.
+		fmt.Println()
+		certOK = tryIssue(cfg, interactive)
+	}
 	if err := writeAndStart(*cfgPath, cfg); err != nil {
 		return err
 	}
@@ -280,8 +283,8 @@ func install(args []string) error {
 	if cfg.TLS == "self" {
 		fmt.Println("  " + cDim + "Self-signed certificate: your browser will warn once; continue to the site." + cReset)
 	}
-	if cfg.TLS == "acme" {
-		fmt.Println("  " + cDim + "The SSL certificate is issued on the first visit (takes a few seconds)." + cReset)
+	if cfg.TLS == "acme" && !certOK {
+		fmt.Println("  " + cDim + "Until the SSL certificate is issued the browser shows a warning once; the panel keeps retrying." + cReset)
 	}
 	fmt.Println("  Then create the owner account and enter your license key.")
 	fmt.Println("  Manage later with:  " + cCoral + "neosell" + cReset)

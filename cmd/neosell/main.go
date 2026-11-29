@@ -55,6 +55,8 @@ func main() {
 		err = backupCmd(args)
 	case "license":
 		err = licenseCmd(args)
+	case "cert", "ssl":
+		err = certCmd(args)
 	case "version", "--version":
 		fmt.Printf("neosell %s (%s, %s)\n", version.Version, version.Commit, version.Date)
 	case "help", "-h", "--help":
@@ -82,6 +84,7 @@ usage:
   neosell admin reset-password <email> <new-password>
   neosell backup -out /root/neosell-backup.db
   neosell license status|recheck
+  neosell cert issue|status [-force]   Let's Encrypt (pauses whatever holds port 80, then starts it again)
   neosell version`)
 }
 
